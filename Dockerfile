@@ -226,9 +226,27 @@ def scene(i,title,body,d,dur):
     vf=(f"drawtext=fontfile={FONT}:textfile={tf}:fontcolor=0x3ddc97:fontsize=72:x=(w-text_w)/2:y=380,"
         f"drawtext=fontfile={FONT}:textfile={bf}:fontcolor=white:fontsize=54:line_spacing=24:x=(w-text_w)/2:y=600,"
         f"drawtext=fontfile={FONT}:text=KAIROS:fontcolor=0x2b4252:fontsize=40:x=(w-text_w)/2:y=1780")
-    subprocess.run(["ffmpeg","-y","-f","lavfi","-i",f"color=c=0x050d14:s=1080x1920:d={dur}","-vf",vf,
-        "-c:v","libx264","-pix_fmt","yuv420p","-r","30",out],capture_output=True)
-    return out
+    p=subprocess.run(["ffmpeg","-y","-f","lavfi","-i",f"color=c=0x050d14:s=1080x1920:d={dur}","-vf",vf,
+        "-c:v","libx264","-pix_fmt","yuv420p","-r","30",out],capture_output=True,text=True)
+    err=(p.stderr or "")[-160:]
+    ok=os.path.exists(out) and os.path.getsize(out)>3000
+    return out, ok, err
+
+def tts(text,path):
+    subprocess.run(["edge-tts","--voice","es-MX-JorgeNeural","--text",text,"--write-media",path],capture_output=True,timeout=120)
+    if os.path.exists(path) and os.path.getsize(path)>2000: return "edge"
+    try:
+        chunks=[text[i:i+165] for i in range(0,len(text),165)][:12]
+        d=tempfile.mkdtemp(); files=[]
+        for i,c in enumerate(chunks):
+            u="https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=es&q="+urllib.parse.quote(c)
+            open(os.path.join(d,f"{i}.mp3"),"wb").write(fetch(u,{"User-Agent":"Mozilla/5.0"}))
+            files.append(os.path.join(d,f"{i}.mp3"))
+        lst=os.path.join(d,"a.txt"); open(lst,"w").write("\n".join(f"file '{f}'" for f in files))
+        subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",lst,"-c:a","libmp3lame",path],capture_output=True)
+        if os.path.exists(path) and os.path.getsize(path)>2000: return "google"
+    except Exception: pass
+    return None
 
 def studio():
     if SBUSY["on"]: return
@@ -241,15 +259,12 @@ def studio():
             if not tr:
                 rep=(s.get("report") or {}).get("sigs") or []
                 tr=[{"title":f"{x['symbol']} con impulso {x['mom']}% y RSI {x['rsi']}","sub":"mercado","ups":0,"com":0} for x in rep[:5]]
-                logit(s,"cazador",f"fuentes externas caídas, uso {len(tr)} señales del mercado")
-            else:
-                logit(s,"cazador",f"{len(tr)} temas encontrados, el más fuerte: {tr[0]['title'][:55]}")
-            if not tr:
-                logit(s,"cazador","sin temas ni señales"); save(s); return
-            s["trends"]=tr; save(s)
-            top=tr[0]
-            mark("guionista","work","escribiendo gancho"); time.sleep(0.3)
-            g=llm("Guionista de Shorts virales de finanzas en español. Devuelve JSON {\"escenas\":[{\"t\":\"titulo corto\",\"b\":\"frase hablada\"}]} con 5 escenas: gancho brutal de 8 palabras, 3 datos, cierre con llamado a seguir. Sin jerga.",
+                logit(s,"cazador",f"fuentes externas caídas, uso {len(tr)} señales")
+            else: logit(s,"cazador",f"{len(tr)} temas encontrados, top: {tr[0]['title'][:55]}")
+            if not tr: logit(s,"cazador","sin temas ni señales"); save(s); return
+            s["trends"]=tr; save(s); top=tr[0]
+            mark("guionista","work","escribiendo"); time.sleep(0.3)
+            g=llm("Guionista de Shorts virales de finanzas en español. Devuelve JSON {\"escenas\":[{\"t\":\"titulo\",\"b\":\"frase\"}]} con 5 escenas: gancho de 8 palabras, 3 datos, cierre. Sin jerga.",
                   json.dumps({"tema":top["title"],"fuente":top["sub"]}),s)
             esc=None
             if g:
@@ -260,302 +275,4 @@ def studio():
                      {"t":"DE DÓNDE SALE","b":f"Lo más comentado hoy en {top['sub']}."},
                      {"t":"QUÉ MIRAR","b":"Momentum, volumen y RSI. Sin volumen no hay nada."},
                      {"t":"EL RIESGO","b":"Estas subidas se desinflan rápido. Stop siempre puesto."},
-                     {"t":"CIERRE","b":"Sígueme y mañana te doy el siguiente. No es consejo financiero."}]
-            logit(s,"guionista",f"guion de {len(esc)} escenas listo")
-            mark("editor","work","montando video"); time.sleep(0.3)
-            voz=os.path.join(VID,"v.mp3")
-            subprocess.run(["edge-tts","--voice","es-MX-JorgeNeural","--text"," ".join(e["b"] for e in esc),"--write-media",voz],capture_output=True)
-            if not os.path.exists(voz): logit(s,"editor","fallo de voz"); save(s); return
-            dur=6.0
-            try:
-                pr=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",voz],capture_output=True,text=True)
-                dur=max(3.0,float(pr.stdout.strip())/len(esc))
-            except Exception: pass
-            d=tempfile.mkdtemp()
-            parts=[scene(i,e["t"],e["b"],d,dur) for i,e in enumerate(esc)]
-            lst=os.path.join(d,"l.txt"); open(lst,"w").write("\n".join(f"file '{p}'" for p in parts))
-            sil=os.path.join(d,"s.mp4")
-            subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",lst,"-c","copy",sil],capture_output=True)
-            fin=os.path.join(VID,f"v_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.mp4")
-            subprocess.run(["ffmpeg","-y","-i",sil,"-i",voz,"-c:v","copy","-c:a","aac","-shortest",fin],capture_output=True)
-            if not (os.path.exists(fin) and os.path.getsize(fin)>20000):
-                logit(s,"editor",f"fallo al montar ({os.path.getsize(fin) if os.path.exists(fin) else 0} bytes)"); save(s); return
-            item={"file":os.path.basename(fin),"title":esc[0]["b"][:90],"topic":top["title"],"id":"","views":0}
-            s["videos"].insert(0,item); del s["videos"][15:]; save(s)
-            logit(s,"editor",f"video listo, {os.path.getsize(fin)//1024} KB")
-            if s["settings"].get("yt_refresh"):
-                mark("publicador","work","subiendo"); time.sleep(0.2)
-                vid=yt_upload(fin,item["title"],top["title"],s)
-                if vid:
-                    s=load(); s["videos"][0]["id"]=vid; save(s); logit(s,"publicador","publicado en YouTube")
-                else: logit(s,"publicador","no se pudo subir, revisa la conexión de YouTube")
-    except Exception as e:
-        s=load(); logit(s,"editor","error: "+str(e)[:70]); save(s)
-    finally: SBUSY["on"]=False
-
-def yt_token(s):
-    st=s["settings"]
-    if not (st["yt_client_id"] and st["yt_client_secret"] and st["yt_refresh"]): return None
-    b=urllib.parse.urlencode({"client_id":st["yt_client_id"],"client_secret":st["yt_client_secret"],
-        "refresh_token":st["yt_refresh"],"grant_type":"refresh_token"}).encode()
-    try: return fetch("https://oauth2.googleapis.com/token",{"Content-Type":"application/x-www-form-urlencoded"},b,"POST")["access_token"]
-    except Exception: return None
-
-def yt_upload(path,title,desc,s):
-    tok=yt_token(s)
-    if not tok: return None
-    data=open(path,"rb").read()
-    meta=json.dumps({"snippet":{"title":title[:95],"description":desc+"\n\nNo es consejo financiero. #shorts","categoryId":"25"},
-        "status":{"privacyStatus":s["settings"]["yt_privacy"],"selfDeclaredMadeForKids":False}}).encode()
-    try:
-        rq=urllib.request.Request("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
-            data=meta,method="POST",headers={"Authorization":"Bearer "+tok,"Content-Type":"application/json",
-            "X-Upload-Content-Type":"video/mp4","X-Upload-Content-Length":str(len(data))})
-        with urllib.request.urlopen(rq,timeout=60) as x: loc=x.headers["Location"]
-        rq2=urllib.request.Request(loc,data=data,method="PUT",headers={"Content-Type":"video/mp4"})
-        with urllib.request.urlopen(rq2,timeout=300) as x2: return json.loads(x2.read().decode()).get("id")
-    except Exception: return None
-
-def metrics():
-    s=load(); ids=[v["id"] for v in s["videos"] if v.get("id")]
-    if not ids: return
-    tok=yt_token(s)
-    if not tok: return
-    mark("metricas","work","leyendo visitas")
-    try:
-        d=fetch("https://www.googleapis.com/youtube/v3/videos?part=statistics&id="+",".join(ids[:10]),
-                {"Authorization":"Bearer "+tok})
-        s=load()
-        for it in d.get("items",[]):
-            for v in s["videos"]:
-                if v.get("id")==it["id"]: v["views"]=int(it["statistics"].get("viewCount",0))
-        best=max((v.get("views",0) for v in s["videos"]),default=0)
-        mark("metricas","done",f"mejor video con {best} visitas"); save(s)
-    except Exception: pass
-
-def cycle_guard():
-    s=load()
-    if s["settings"]["paused"]: return
-    a=Alpaca(s)
-    if not a.ok: return
-    acc=a.account()
-    try: eq=float(acc.get("equity",0))
-    except Exception: return
-    today=datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    with LOCK:
-        s=load()
-        if s.get("day")!=today: s["day"]=today; s["day_start"]=eq; save(s)
-        if eq<s.get("day_start",eq)*(1-s["settings"]["max_daily_loss"]):
-            a.close_all(); s["settings"]["paused"]=True
-            logit(s,"riesgo","corte por pérdida diaria, bot detenido"); save(s)
-
-def scheduler():
-    last_s=""; last_m=""
-    while True:
-        try:
-            cycle_guard(); desk(True)
-            now=datetime.now(timezone.utc); hoy=now.strftime("%Y-%m-%d")
-            s=load()
-            if s["settings"].get("auto_video") and now.hour%4==0 and last_s!=hoy+str(now.hour):
-                last_s=hoy+str(now.hour); threading.Thread(target=studio,daemon=True).start()
-            if now.hour%6==0 and last_m!=hoy+str(now.hour):
-                last_m=hoy+str(now.hour); threading.Thread(target=metrics,daemon=True).start()
-        except Exception: pass
-        time.sleep(180)
-
-HTML = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="/manifest.json"><title>KAIROS</title><style>
-*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-body{background:#050d14;color:#dfeaf4;font:15px/1.45 -apple-system,system-ui,sans-serif;padding-bottom:96px}
-header{padding:14px 14px 10px;border-bottom:1px solid #12232f;position:sticky;top:0;background:#050d14;z-index:9}
-h1{font-size:17px;letter-spacing:3px}h1 b{color:#3ddc97}
-.hrow{display:flex;justify-content:space-between;align-items:center;margin-top:6px}
-.state{font-size:11px;padding:4px 10px;border-radius:99px;font-weight:800}
-.on{background:#0d3b28;color:#3ddc97}.off{background:#3b1414;color:#ff7b72}
-main{padding:12px}
-.card{background:#0a1620;border:1px solid #12232f;border-radius:12px;padding:12px;margin-bottom:9px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.ag{background:#0a1620;border:1px solid #12232f;border-radius:10px;padding:8px 9px;font-size:11px}
-.ag b{display:block;font-size:12px;color:#cfe2f2;margin-bottom:2px}
-.ag span{color:#5f7b8e;font-size:10px;line-height:1.3;display:block}
-.dot{display:inline-block;width:6px;height:6px;border-radius:99px;margin-right:4px;background:#2b4252}
-.d-work{background:#3ddc97;box-shadow:0 0 6px #3ddc97}.d-done{background:#2f6f52}
-.log{font:11px/1.6 ui-monospace,Menlo,monospace;background:#04101a;border:1px solid #12232f;border-radius:10px;padding:10px;height:170px;overflow:auto;color:#7fb79a}
-.log i{color:#3ddc97;font-style:normal}
-.big{font-size:26px;font-weight:800}
-.row{display:flex;justify-content:space-between;gap:8px;align-items:center}
-.pill{font-size:11px;padding:2px 8px;border-radius:99px;background:#0d3b28;color:#3ddc97;font-weight:700}
-.pill.n{background:#3b1414;color:#ff7b72}
-.bar{height:4px;background:#12232f;border-radius:9px;margin:7px 0;overflow:hidden}
-.bar i{display:block;height:100%;background:#3ddc97}
-.btn{background:#12232f;border:none;color:#cfe2f2;padding:11px;border-radius:10px;font-size:13px;font-weight:700;width:100%;margin-top:7px}
-.btn.pri{background:#3ddc97;color:#04120c}.btn.red{background:#3b1414;color:#ff7b72}
-nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#071320;border-top:1px solid #12232f;padding-bottom:env(safe-area-inset-bottom)}
-nav button{flex:1;background:none;border:none;padding:9px 2px 11px;font-size:9px;color:#4e6b7e}
-nav button.on{color:#3ddc97}nav b{display:block;font-size:16px;font-weight:400}
-h2{font-size:11px;margin:12px 0 7px;color:#6d8ba0;letter-spacing:2px}
-input,select{width:100%;background:#0a1620;border:1px solid #12232f;color:#dfeaf4;padding:11px;border-radius:9px;font-size:14px;margin-top:5px}
-label{font-size:11px;color:#6d8ba0;display:block;margin-top:11px}
-.sw{display:flex;justify-content:space-between;align-items:center;background:#0a1620;border:1px solid #12232f;border-radius:10px;padding:12px;margin-bottom:9px}
-.sw span{font-size:13px}
-.hide{display:none}.note{font-size:11px;color:#5f7b8e;margin-top:6px}
-video{width:100%;border-radius:11px;background:#000}
-</style></head><body>
-<header><h1>KAI<b>ROS</b></h1>
-<div class="hrow"><span class="state off" id="mode">—</span><span class="note" id="sub">cargando</span></div></header>
-<main>
-<section id="p-desk"><h2>EQUIPO</h2><div class="grid" id="team"></div>
-<h2>REGISTRO</h2><div class="log" id="log"></div>
-<button class="btn pri" onclick="act('run')">Forzar análisis</button>
-<button class="btn" onclick="act('pause')" id="pb">Reanudar</button>
-<button class="btn red" onclick="act('closeall')">Cerrar todo</button></section>
-<section id="p-est" class="hide"><h2>ESTUDIO DE CONTENIDO</h2>
-<div class="sw"><span>Publicación automática cada 4 h</span>
-<input type="checkbox" id="auto" style="width:44px" onchange="toggleAuto()"></div>
-<button class="btn pri" id="gb" onclick="gen()">Generar video ahora</button>
-<h2>LO QUE ESTÁ ARDIENDO</h2><div id="trends"></div>
-<h2>ÚLTIMO VIDEO</h2><div id="vid"></div></section>
-<section id="p-cuenta" class="hide"><h2>CUENTA</h2><div id="cuenta"></div></section>
-<section id="p-radar" class="hide"><h2>SEÑALES</h2><div id="radar"></div></section>
-<section id="p-set" class="hide"><h2>AJUSTES</h2>
-<label>Modo</label><select id="mode_s"><option value="paper">Simulación</option><option value="live">Dinero real</option></select>
-<label>Riesgo</label><select id="risk"><option value="conservador">Conservador</option><option value="equilibrado">Equilibrado</option><option value="agresivo">Agresivo</option></select>
-<label>Alpaca · llave papel</label><input id="pk" placeholder="PK...">
-<label>Alpaca · secreto papel</label><input id="ps" type="password" placeholder="••••">
-<label>Alpaca · llave real</label><input id="lk" placeholder="AK...">
-<label>Alpaca · secreto real</label><input id="ls" type="password" placeholder="••••">
-<label>YouTube Client ID</label><input id="yc">
-<label>YouTube Client Secret</label><input id="ys" type="password">
-<label>Privacidad</label><select id="yp"><option value="public">Público</option><option value="unlisted">Oculto</option><option value="private">Privado</option></select>
-<button class="btn pri" onclick="saveS()">Guardar</button>
-<button class="btn" onclick="location.href='/oauth/start'">Conectar YouTube</button></section>
-</main>
-<nav>
-<button class="on" onclick="go('desk',this)"><b>◈</b>DESK</button>
-<button onclick="go('est',this)"><b>✦</b>ESTUDIO</button>
-<button onclick="go('cuenta',this)"><b>▤</b>CUENTA</button>
-<button onclick="go('radar',this)"><b>◎</b>SEÑALES</button>
-<button onclick="go('set',this)"><b>⚙</b>AJUSTES</button>
-</nav>
-<script>
-function go(i,e){document.querySelectorAll('main section').forEach(s=>s.classList.add('hide'));
-document.getElementById('p-'+i).classList.remove('hide');
-document.querySelectorAll('nav button').forEach(b=>b.classList.remove('on'));e.classList.add('on');load()}
-function esc(t){return (t||'').replace(/</g,'&lt;')}
-let TEAM=[["vigia","Vigía","peina el mercado"],["analista","Analista","mide fuerza"],["diablo","Abogado del diablo","busca el fallo"],["riesgo","Gestor de riesgo","calcula tamaño"],["ejecutor","Ejecutor","manda órdenes"],["contable","Contable","cuadra la cuenta"],["cazador","Cazador","rastrea lo viral"],["guionista","Guionista","arma el guion"],["editor","Editor","monta el video"],["publicador","Publicador","sube a YouTube"],["metricas","Métricas","lee visitas"],["coach","Coach","lo explica llano"]];
-async function load(){
- const d=await (await fetch('/api/desk')).json();
- document.getElementById('mode').textContent=d.mode==='live'?'DINERO REAL':'SIMULACIÓN';
- document.getElementById('mode').className='state '+(d.mode==='live'?'on':'off');
- document.getElementById('sub').textContent=d.msg;
- document.getElementById('pb').textContent=d.paused?'Reanudar':'Detener';
- document.getElementById('auto').checked=d.auto;
- document.getElementById('team').innerHTML=TEAM.map(([k,n,r])=>{const x=d.agents[k]||{s:'idle',m:r};
-  return `<div class="ag"><b><span class="dot d-${x.s}"></span>${n}</b><span>${esc(x.m)}</span></div>`}).join('');
- document.getElementById('log').innerHTML=d.log.map(l=>`<div><i>${l.t}</i> ${esc(l.m)}</div>`).join('')||'<div>sin actividad</div>';
- document.getElementById('cuenta').innerHTML=`<div class="card"><div class="note">Patrimonio</div><div class="big">$${d.equity}</div>
- <div class="note">Hoy ${d.pnl>=0?'+':''}${d.pnl} · efectivo $${d.cash}</div></div>`+
- (d.pos.length?d.pos.map(p=>`<div class="card"><div class="row"><b>${esc(p.symbol)}</b>
- <span class="pill ${p.pl<0?'n':''}">${p.pl>=0?'+':''}${p.pl}</span></div>
- <div class="note">${p.qty} uds · entrada ${p.entry} · ahora ${p.cur}</div></div>`).join(''):'<div class="card">Sin posiciones.</div>');
- document.getElementById('radar').innerHTML=d.sig.map(x=>`<div class="card"><div class="row"><b>${esc(x.symbol)}</b>
- <span class="pill">${Math.round(x.conf*100)}%</span></div><div class="bar"><i style="width:${Math.round(x.conf*100)}%"></i></div>
- <div class="note">impulso ${x.mom}% · RSI ${x.rsi} · entrada ${x.price}</div></div>`).join('')||'<div class="card">Sin señales.</div>';
- document.getElementById('trends').innerHTML=d.trends.map(t=>`<div class="card"><b>${esc(t.title)}</b>
- <div class="note">${esc(t.sub)}</div></div>`).join('')||'<div class="card">Pulsa generar para rastrear.</div>';
- const v=d.videos[0];
- document.getElementById('vid').innerHTML=v?`<video controls src="/video/${v.file}"></video>
- <div class="note">${esc(v.title)} · ${v.views||0} visitas</div>`:'<div class="card">Aún sin video.</div>';
-}
-async function gen(){document.getElementById('gb').textContent='trabajando...';
- await fetch('/api/studio',{method:'POST'});setTimeout(()=>{document.getElementById('gb').textContent='Generar video ahora';load()},1500)}
-async function act(a){await fetch('/api/'+a,{method:'POST'});setTimeout(load,800)}
-async function toggleAuto(){await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
- body:JSON.stringify({auto_video:document.getElementById('auto').checked})})}
-async function saveS(){await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
- body:JSON.stringify({mode:mode_s.value,risk:risk.value,ap_paper_key:pk.value,ap_paper_secret:ps.value,
- ap_live_key:lk.value,ap_live_secret:ls.value,yt_client_id:yc.value,yt_client_secret:ys.value,yt_privacy:yp.value})});
- alert('Guardado');load()}
-(async()=>{const s=await (await fetch('/api/settings')).json();
- mode_s.value=s.mode;risk.value=s.risk;yp.value=s.yt_privacy;load();setInterval(load,8000)})();
-</script></body></html>"""
-
-class H(BaseHTTPRequestHandler):
-    def log_message(self,*a): pass
-    def js(self,o,c=200):
-        b=json.dumps(o).encode(); self.send_response(c)
-        self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(b)))
-        self.end_headers(); self.wfile.write(b)
-    def raw(self,b,ct):
-        self.send_response(200); self.send_header("Content-Type",ct)
-        self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
-    def do_GET(self):
-        p=self.path.split("?")[0]
-        if p in ("/","/index.html"): return self.raw(HTML.encode(),"text/html; charset=utf-8")
-        if p=="/manifest.json": return self.js({"name":"KAIROS","short_name":"KAIROS","start_url":"/","display":"standalone","background_color":"#050d14","theme_color":"#050d14","icons":[]})
-        if p.startswith("/video/"):
-            f=os.path.join(VID,os.path.basename(p))
-            return self.raw(open(f,"rb").read(),"video/mp4") if os.path.exists(f) else self.js({"e":1},404)
-        if p=="/api/settings":
-            st=load()["settings"]
-            return self.js({"mode":st["mode"],"risk":st["risk"],"yt_privacy":st["yt_privacy"],"auto":st.get("auto_video",False)})
-        if p=="/api/desk":
-            s=load(); a=Alpaca(s); acc=a.account() if a.ok else {}
-            pos=a.positions() if a.ok else []
-            try: eq=float(acc.get("equity",0)); cash=float(acc.get("cash",0))
-            except Exception: eq=cash=0
-            pl=sum(float(x.get("unrealized_pl",0)) for x in pos)
-            clk=a.clock() if a.ok else {"is_open":False}
-            if not a.ok: msg="sin llaves de Alpaca"
-            elif s["settings"]["paused"]: msg="detenido por ti"
-            elif not clk.get("is_open"): msg="mercado cerrado · el equipo analiza igual"
-            else: msg="operando en vivo"
-            return self.js({"mode":s["settings"]["mode"],"paused":s["settings"]["paused"],"msg":msg,"auto":s["settings"].get("auto_video",False),
-                "equity":round(eq,2),"cash":round(cash,2),"pnl":round(pl,2),"agents":ST,"log":s["log"][:40],
-                "pos":[{"symbol":x["symbol"],"qty":x["qty"],"entry":x["avg_entry_price"],"cur":x["current_price"],
-                        "pl":round(float(x["unrealized_pl"]),2)} for x in pos],
-                "sig":(s.get("report") or {}).get("sigs",[])[:12],"trends":s.get("trends",[])[:8],"videos":s.get("videos",[])})
-        if p=="/oauth/start":
-            s=load(); st=s["settings"]
-            if not st["yt_client_id"]: return self.raw(b"falta client id","text/plain")
-            q=urllib.parse.urlencode({"client_id":st["yt_client_id"],"redirect_uri":f"https://{self.headers['Host']}/oauth/cb",
-               "response_type":"code","scope":"https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
-               "access_type":"offline","prompt":"consent","state":"k"})
-            self.send_response(302); self.send_header("Location","https://accounts.google.com/o/oauth2/v2/auth?"+q); self.end_headers(); return
-        if p.startswith("/oauth/cb"):
-            code=urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("code",[""])[0]
-            s=load(); st=s["settings"]
-            b=urllib.parse.urlencode({"code":code,"client_id":st["yt_client_id"],"client_secret":st["yt_client_secret"],
-               "redirect_uri":f"https://{self.headers['Host']}/oauth/cb","grant_type":"authorization_code"}).encode()
-            try:
-                r=fetch("https://oauth2.googleapis.com/token",{"Content-Type":"application/x-www-form-urlencoded"},b,"POST")
-                s["settings"]["yt_refresh"]=r["refresh_token"]; save(s)
-                return self.raw(b"<h3>YouTube conectado</h3><a href='/'>Volver</a>","text/html")
-            except Exception as e: return self.raw(f"<pre>{e}</pre>".encode(),"text/html")
-        self.js({"e":1},404)
-    def do_POST(self):
-        n=int(self.headers.get("Content-Length") or 0)
-        body=json.loads(self.rfile.read(n) or b"{}")
-        s=load()
-        if self.path=="/api/settings":
-            for k,v in body.items():
-                if k in s["settings"]:
-                    if isinstance(v,bool) or v: s["settings"][k]=v
-            save(s); return self.js({"ok":1})
-        if self.path=="/api/pause":
-            s["settings"]["paused"]=not s["settings"]["paused"]; save(s); return self.js({"ok":1})
-        if self.path=="/api/closeall":
-            Alpaca(s).close_all(); return self.js({"ok":1})
-        if self.path=="/api/run":
-            threading.Thread(target=desk,args=(True,),daemon=True).start(); return self.js({"ok":1})
-        if self.path=="/api/studio":
-            threading.Thread(target=studio,daemon=True).start(); return self.js({"ok":1})
-        self.js({"e":1},404)
-
-threading.Thread(target=scheduler,daemon=True).start()
-print("KAIROS",PORT)
-ThreadingHTTPServer(("0.0.0.0",PORT),H).serve_forever()
-PYEOF
-EXPOSE 10000
-CMD ["python", "app.py"]
+                     {"t":"CIERRE","b":"Sígueme y mañana te
