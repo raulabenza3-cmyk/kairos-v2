@@ -4,6 +4,7 @@ RUN pip install --no-cache-dir edge-tts
 WORKDIR /app
 RUN cat > app.py <<'PYEOF'
 import json, os, time, threading, subprocess, tempfile, urllib.request, urllib.parse
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime, timezone
 
@@ -18,7 +19,7 @@ EQUITIES = ["AAPL","MSFT","NVDA","AMZN","META","GOOGL","TSLA","AVGO","AMD","NFLX
             "CRM","ORCL","ADBE","QCOM","INTC","MU","PLTR","SNOW","SHOP","COIN",
             "MSTR","UBER","ABNB","DIS","JPM","BAC","XOM","CVX","PFE","KO",
             "PEP","WMT","COST","SPY","QQQ","IWM","GLD","SLV","USO","TLT"]
-UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
+UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"}
 DEFAULTS = {"mode":"paper","risk":"equilibrado","paused":True,"auto_video":False,
             "ap_paper_key":"","ap_paper_secret":"","ap_live_key":"","ap_live_secret":"",
             "yt_client_id":"","yt_client_secret":"","yt_refresh":"","yt_privacy":"public",
@@ -54,7 +55,7 @@ def logit(s,a,m):
     s["log"].insert(0,{"t":datetime.now().strftime("%H:%M:%S"),"a":a,"m":m})
     del s["log"][150:]; mark(a,"done",m)
 
-def fetch(url,headers=None,data=None,method=None,timeout=20):
+def fetch(url,headers=None,data=None,method=None,timeout=25):
     r=urllib.request.Request(url,headers=headers or UA,data=data,method=method)
     with urllib.request.urlopen(r,timeout=timeout) as x:
         raw=x.read()
@@ -154,7 +155,6 @@ def desk(execute=True):
             except Exception: eq=0
             pos=a.positions() if a.ok else []; clk=a.clock() if a.ok else {"is_open":False}
             mark("riesgo","work","calculando tamaño"); time.sleep(0.2)
-            orders=[]
             if not a.ok: logit(s,"riesgo","sin llaves de Alpaca, solo análisis")
             elif not clk.get("is_open"): logit(s,"riesgo","mercado cerrado, las órdenes esperan")
             elif st["paused"]: logit(s,"riesgo","bot detenido")
@@ -173,27 +173,31 @@ def desk(execute=True):
                         a.order(x["symbol"],qty,"sell","stop",stop=x["price"]-dist)
                         a.order(x["symbol"],qty,"sell","limit",limit=x["price"]+dist*2)
                         logit(s,"ejecutor",f"compra {x['symbol']} {qty} uds stop {x['price']-dist:.2f}")
-                        orders.append(x["symbol"]); pos.append({"symbol":x["symbol"]})
+                        pos.append({"symbol":x["symbol"]})
                     except Exception as e: logit(s,"ejecutor",f"{x['symbol']} rechazada: {str(e)[:50]}")
             mark("contable","work","cuadrando"); time.sleep(0.2)
             logit(s,"contable",f"patrimonio {eq:.2f} USD, {len(pos)} posiciones")
-            s["report"]={"at":datetime.now(timezone.utc).isoformat(),"sigs":sigs[:20],"orders":orders,"equity":round(eq,2)}
+            s["report"]={"at":datetime.now(timezone.utc).isoformat(),"sigs":sigs[:20],"equity":round(eq,2)}
             save(s)
     finally: BUSY["on"]=False
 
-def reddit_top():
+def trends():
     out=[]
-    for sub in ["wallstreetbets","stocks","investing","CryptoCurrency","Bitcoin"]:
+    try:
+        d=fetch("https://api.coingecko.com/api/v3/search/trending",{"User-Agent":"kairos"})
+        for c in d.get("coins",[])[:6]:
+            it=c.get("item",{})
+            out.append({"title":f"{it.get('name','?')} ({str(it.get('symbol','?')).upper()}) se dispara en búsquedas","sub":"cripto","ups":0,"com":0})
+    except Exception: pass
+    for url,sub in [("https://news.google.com/rss/search?q=bolsa+acciones+invertir&hl=es-419&gl=MX&ceid=MX:es-419","noticias"),
+                    ("https://feeds.finance.yahoo.com/rss/2.0/headline?s=NVDA,TSLA,AAPL,BTC-USD&region=US&lang=en-US","yahoo")]:
         try:
-            d=fetch(f"https://www.reddit.com/r/{sub}/top.json?limit=12&t=day",{"User-Agent":"kairos/1.0"})
-            for c in d["data"]["children"]:
-                x=c["data"]
-                if x.get("stickied"): continue
-                age=(time.time()-x["created_utc"])/3600
-                sc=x["ups"]/max(1,age+2)+x["num_comments"]/40
-                out.append({"title":x["title"][:150],"sub":sub,"ups":x["ups"],"com":x["num_comments"],"score":round(sc,1)})
+            raw=fetch(url,{"User-Agent":"Mozilla/5.0"})
+            for i,it in enumerate(ET.fromstring(raw).iter("item")):
+                t=(it.findtext("title") or "").strip()
+                if t: out.append({"title":t[:150],"sub":sub,"ups":0,"com":0})
+                if i>7: break
         except Exception: pass
-    out.sort(key=lambda x:x["score"],reverse=True)
     return out[:12]
 
 def llm(sys_p,usr,s):
@@ -232,23 +236,28 @@ def studio():
     try:
         with LOCK:
             s=load()
-            mark("cazador","work","rastreando redes"); time.sleep(0.3)
-            tr=reddit_top()
+            mark("cazador","work","rastreando fuentes"); time.sleep(0.3)
+            tr=trends()
             if not tr:
-                logit(s,"cazador","sin datos de redes"); save(s); return
-            logit(s,"cazador",f"{len(tr)} temas calientes, el más fuerte: {tr[0]['title'][:60]}")
+                rep=(s.get("report") or {}).get("sigs") or []
+                tr=[{"title":f"{x['symbol']} con impulso {x['mom']}% y RSI {x['rsi']}","sub":"mercado","ups":0,"com":0} for x in rep[:5]]
+                logit(s,"cazador",f"fuentes externas caídas, uso {len(tr)} señales del mercado")
+            else:
+                logit(s,"cazador",f"{len(tr)} temas encontrados, el más fuerte: {tr[0]['title'][:55]}")
+            if not tr:
+                logit(s,"cazador","sin temas ni señales"); save(s); return
             s["trends"]=tr; save(s)
             top=tr[0]
             mark("guionista","work","escribiendo gancho"); time.sleep(0.3)
             g=llm("Guionista de Shorts virales de finanzas en español. Devuelve JSON {\"escenas\":[{\"t\":\"titulo corto\",\"b\":\"frase hablada\"}]} con 5 escenas: gancho brutal de 8 palabras, 3 datos, cierre con llamado a seguir. Sin jerga.",
-                  json.dumps({"tema":top["title"],"foro":top["sub"],"votos":top["ups"]}),s)
+                  json.dumps({"tema":top["title"],"fuente":top["sub"]}),s)
             esc=None
             if g:
                 try: esc=json.loads(g[g.find("{"):g.rfind("}")+1])["escenas"]
                 except Exception: esc=None
             if not esc:
                 esc=[{"t":"ESTO ESTÁ PASANDO","b":top["title"]},
-                     {"t":"DÓNDE","b":f"Ardiendo en el foro {top['sub']} con {top['ups']} votos."},
+                     {"t":"DE DÓNDE SALE","b":f"Lo más comentado hoy en {top['sub']}."},
                      {"t":"QUÉ MIRAR","b":"Momentum, volumen y RSI. Sin volumen no hay nada."},
                      {"t":"EL RIESGO","b":"Estas subidas se desinflan rápido. Stop siempre puesto."},
                      {"t":"CIERRE","b":"Sígueme y mañana te doy el siguiente. No es consejo financiero."}]
@@ -256,6 +265,7 @@ def studio():
             mark("editor","work","montando video"); time.sleep(0.3)
             voz=os.path.join(VID,"v.mp3")
             subprocess.run(["edge-tts","--voice","es-MX-JorgeNeural","--text"," ".join(e["b"] for e in esc),"--write-media",voz],capture_output=True)
+            if not os.path.exists(voz): logit(s,"editor","fallo de voz"); save(s); return
             dur=6.0
             try:
                 pr=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",voz],capture_output=True,text=True)
@@ -269,16 +279,18 @@ def studio():
             fin=os.path.join(VID,f"v_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.mp4")
             subprocess.run(["ffmpeg","-y","-i",sil,"-i",voz,"-c:v","copy","-c:a","aac","-shortest",fin],capture_output=True)
             if not (os.path.exists(fin) and os.path.getsize(fin)>20000):
-                logit(s,"editor","fallo al montar"); save(s); return
-            item={"file":os.path.basename(fin),"title":esc[0]["b"][:90],"topic":top["title"],"id":"","views":0,"at":datetime.now(timezone.utc).isoformat()}
+                logit(s,"editor",f"fallo al montar ({os.path.getsize(fin) if os.path.exists(fin) else 0} bytes)"); save(s); return
+            item={"file":os.path.basename(fin),"title":esc[0]["b"][:90],"topic":top["title"],"id":"","views":0}
             s["videos"].insert(0,item); del s["videos"][15:]; save(s)
-            logit(s,"editor","video montado")
+            logit(s,"editor",f"video listo, {os.path.getsize(fin)//1024} KB")
             if s["settings"].get("yt_refresh"):
                 mark("publicador","work","subiendo"); time.sleep(0.2)
                 vid=yt_upload(fin,item["title"],top["title"],s)
                 if vid:
                     s=load(); s["videos"][0]["id"]=vid; save(s); logit(s,"publicador","publicado en YouTube")
-                else: logit(s,"publicador","no se pudo subir")
+                else: logit(s,"publicador","no se pudo subir, revisa la conexión de YouTube")
+    except Exception as e:
+        s=load(); logit(s,"editor","error: "+str(e)[:70]); save(s)
     finally: SBUSY["on"]=False
 
 def yt_token(s):
@@ -313,13 +325,12 @@ def metrics():
     try:
         d=fetch("https://www.googleapis.com/youtube/v3/videos?part=statistics&id="+",".join(ids[:10]),
                 {"Authorization":"Bearer "+tok})
+        s=load()
         for it in d.get("items",[]):
             for v in s["videos"]:
                 if v.get("id")==it["id"]: v["views"]=int(it["statistics"].get("viewCount",0))
-        s=load()
         best=max((v.get("views",0) for v in s["videos"]),default=0)
-        mark("metricas","done",f"mejor video con {best} visitas")
-        save(s)
+        mark("metricas","done",f"mejor video con {best} visitas"); save(s)
     except Exception: pass
 
 def cycle_guard():
@@ -345,9 +356,8 @@ def scheduler():
             cycle_guard(); desk(True)
             now=datetime.now(timezone.utc); hoy=now.strftime("%Y-%m-%d")
             s=load()
-            if s["settings"].get("auto_video") and (now.hour%4==0) and last_s!=hoy+str(now.hour):
-                last_s=hoy+str(now.hour)
-                threading.Thread(target=studio,daemon=True).start()
+            if s["settings"].get("auto_video") and now.hour%4==0 and last_s!=hoy+str(now.hour):
+                last_s=hoy+str(now.hour); threading.Thread(target=studio,daemon=True).start()
             if now.hour%6==0 and last_m!=hoy+str(now.hour):
                 last_m=hoy+str(now.hour); threading.Thread(target=metrics,daemon=True).start()
         except Exception: pass
@@ -403,7 +413,7 @@ video{width:100%;border-radius:11px;background:#000}
 <section id="p-est" class="hide"><h2>ESTUDIO DE CONTENIDO</h2>
 <div class="sw"><span>Publicación automática cada 4 h</span>
 <input type="checkbox" id="auto" style="width:44px" onchange="toggleAuto()"></div>
-<button class="btn pri" onclick="act('studio')">Generar video ahora</button>
+<button class="btn pri" id="gb" onclick="gen()">Generar video ahora</button>
 <h2>LO QUE ESTÁ ARDIENDO</h2><div id="trends"></div>
 <h2>ÚLTIMO VIDEO</h2><div id="vid"></div></section>
 <section id="p-cuenta" class="hide"><h2>CUENTA</h2><div id="cuenta"></div></section>
@@ -452,12 +462,14 @@ async function load(){
  document.getElementById('radar').innerHTML=d.sig.map(x=>`<div class="card"><div class="row"><b>${esc(x.symbol)}</b>
  <span class="pill">${Math.round(x.conf*100)}%</span></div><div class="bar"><i style="width:${Math.round(x.conf*100)}%"></i></div>
  <div class="note">impulso ${x.mom}% · RSI ${x.rsi} · entrada ${x.price}</div></div>`).join('')||'<div class="card">Sin señales.</div>';
- document.getElementById('trends').innerHTML=d.trends.map(t=>`<div class="card"><div class="row"><b>${esc(t.title)}</b></div>
- <div class="note">r/${t.sub} · ${t.ups} votos · ${t.com} comentarios</div></div>`).join('')||'<div class="card">Pulsa generar para rastrear.</div>';
+ document.getElementById('trends').innerHTML=d.trends.map(t=>`<div class="card"><b>${esc(t.title)}</b>
+ <div class="note">${esc(t.sub)}</div></div>`).join('')||'<div class="card">Pulsa generar para rastrear.</div>';
  const v=d.videos[0];
  document.getElementById('vid').innerHTML=v?`<video controls src="/video/${v.file}"></video>
  <div class="note">${esc(v.title)} · ${v.views||0} visitas</div>`:'<div class="card">Aún sin video.</div>';
 }
+async function gen(){document.getElementById('gb').textContent='trabajando...';
+ await fetch('/api/studio',{method:'POST'});setTimeout(()=>{document.getElementById('gb').textContent='Generar video ahora';load()},1500)}
 async function act(a){await fetch('/api/'+a,{method:'POST'});setTimeout(load,800)}
 async function toggleAuto(){await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
  body:JSON.stringify({auto_video:document.getElementById('auto').checked})})}
