@@ -11,8 +11,7 @@ PORT = int(os.environ.get("PORT", "10000"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, "state.json")
 VID = os.path.join(HERE, "videos")
-LOCK = threading.Lock()
-BUSY = {"on": False}
+LOCK = threading.Lock(); BUSY = {"on": False}; SBUSY = {"on": False}
 os.makedirs(VID, exist_ok=True)
 
 EQUITIES = ["AAPL","MSFT","NVDA","AMZN","META","GOOGL","TSLA","AVGO","AMD","NFLX",
@@ -20,62 +19,62 @@ EQUITIES = ["AAPL","MSFT","NVDA","AMZN","META","GOOGL","TSLA","AVGO","AMD","NFLX
             "MSTR","UBER","ABNB","DIS","JPM","BAC","XOM","CVX","PFE","KO",
             "PEP","WMT","COST","SPY","QQQ","IWM","GLD","SLV","USO","TLT"]
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
-DEFAULTS = {"mode": "paper", "risk": "equilibrado", "paused": True,
-            "ap_paper_key": "", "ap_paper_secret": "", "ap_live_key": "", "ap_live_secret": "",
-            "yt_client_id": "", "yt_client_secret": "", "yt_refresh": "", "yt_privacy": "public",
-            "llm_key": "", "llm_model": "llama-3.3-70b", "max_daily_loss": 0.03}
-PROFILE = {"conservador": 0.5, "equilibrado": 1.0, "agresivo": 1.8}
+DEFAULTS = {"mode":"paper","risk":"equilibrado","paused":True,"auto_video":False,
+            "ap_paper_key":"","ap_paper_secret":"","ap_live_key":"","ap_live_secret":"",
+            "yt_client_id":"","yt_client_secret":"","yt_refresh":"","yt_privacy":"public",
+            "llm_key":"","llm_model":"llama-3.3-70b","max_daily_loss":0.03}
+PROFILE = {"conservador":0.5,"equilibrado":1.0,"agresivo":1.8}
 
-AGENTS = [("vigia","Vigía","peina 40 acciones"), ("analista","Analista","mide fuerza"),
-          ("diablo","Abogado del diablo","busca el fallo"), ("riesgo","Gestor de riesgo","calcula tamaño"),
-          ("ejecutor","Ejecutor","manda órdenes"), ("contable","Contable","cuadra la cuenta"),
-          ("guionista","Guionista","arma el video"), ("coach","Coach","lo explica llano")]
-ST = {a: {"s": "idle", "m": "en espera", "t": 0} for a, _, _ in AGENTS}
+AGENTS = [("vigia","Vigía","peina el mercado"),("analista","Analista","mide fuerza"),
+          ("diablo","Abogado del diablo","busca el fallo"),("riesgo","Gestor de riesgo","calcula tamaño"),
+          ("ejecutor","Ejecutor","manda órdenes"),("contable","Contable","cuadra la cuenta"),
+          ("cazador","Cazador","rastrea lo viral"),("guionista","Guionista","arma el guion"),
+          ("editor","Editor","monta el video"),("publicador","Publicador","sube a YouTube"),
+          ("metricas","Métricas","lee visitas"),("coach","Coach","lo explica llano")]
+ST = {a:{"s":"idle","m":"en espera","t":0} for a,_,_ in AGENTS}
 
 def load():
     try:
         with open(STATE) as f:
             s = json.load(f)
-            for k, v in DEFAULTS.items(): s["settings"].setdefault(k, v)
-            s.setdefault("log", []); s.setdefault("videos", [])
+            for k,v in DEFAULTS.items(): s["settings"].setdefault(k,v)
+            s.setdefault("log",[]); s.setdefault("videos",[]); s.setdefault("trends",[])
             return s
     except Exception:
-        return {"settings": dict(DEFAULTS), "log": [], "videos": [], "day": "", "report": {}}
+        return {"settings":dict(DEFAULTS),"log":[],"videos":[],"trends":[],"day":"","report":{}}
 
 def save(s):
     try:
-        with open(STATE, "w") as f: json.dump(s, f)
+        with open(STATE,"w") as f: json.dump(s,f)
     except Exception: pass
 
-def mark(a, st, m):
-    ST[a] = {"s": st, "m": m, "t": time.time()}
+def mark(a,st,m): ST[a]={"s":st,"m":m,"t":time.time()}
 
-def logit(s, a, m):
-    s["log"].insert(0, {"t": datetime.now().strftime("%H:%M:%S"), "a": a, "m": m})
-    del s["log"][150:]
-    mark(a, "done", m)
+def logit(s,a,m):
+    s["log"].insert(0,{"t":datetime.now().strftime("%H:%M:%S"),"a":a,"m":m})
+    del s["log"][150:]; mark(a,"done",m)
 
-def fetch(url, headers=None, data=None, method=None, timeout=20):
-    r = urllib.request.Request(url, headers=headers or UA, data=data, method=method)
-    with urllib.request.urlopen(r, timeout=timeout) as x:
-        raw = x.read()
+def fetch(url,headers=None,data=None,method=None,timeout=20):
+    r=urllib.request.Request(url,headers=headers or UA,data=data,method=method)
+    with urllib.request.urlopen(r,timeout=timeout) as x:
+        raw=x.read()
         try: return json.loads(raw.decode())
         except Exception: return raw
 
 class Alpaca:
-    def __init__(self, s):
-        live = s["settings"]["mode"] == "live"
-        self.base = "https://api.alpaca.markets" if live else "https://paper-api.alpaca.markets"
-        k = s["settings"]["ap_live_key" if live else "ap_paper_key"]
-        sec = s["settings"]["ap_live_secret" if live else "ap_paper_secret"]
-        self.h = {"APCA-API-KEY-ID": k, "APCA-API-SECRET-KEY": sec, "Content-Type": "application/json"}
-        self.ok = bool(k and sec)
-    def get(self, p): return fetch(self.base + p, self.h)
-    def post(self, p, b): return fetch(self.base + p, self.h, json.dumps(b).encode(), "POST")
-    def delete(self, p): return fetch(self.base + p, self.h, method="DELETE")
+    def __init__(self,s):
+        live=s["settings"]["mode"]=="live"
+        self.base="https://api.alpaca.markets" if live else "https://paper-api.alpaca.markets"
+        k=s["settings"]["ap_live_key" if live else "ap_paper_key"]
+        sec=s["settings"]["ap_live_secret" if live else "ap_paper_secret"]
+        self.h={"APCA-API-KEY-ID":k,"APCA-API-SECRET-KEY":sec,"Content-Type":"application/json"}
+        self.ok=bool(k and sec)
+    def get(self,p): return fetch(self.base+p,self.h)
+    def post(self,p,b): return fetch(self.base+p,self.h,json.dumps(b).encode(),"POST")
+    def delete(self,p): return fetch(self.base+p,self.h,method="DELETE")
     def clock(self):
         try: return self.get("/v2/clock")
-        except Exception: return {"is_open": False}
+        except Exception: return {"is_open":False}
     def account(self):
         try: return self.get("/v2/account")
         except Exception: return {}
@@ -85,223 +84,282 @@ class Alpaca:
     def close_all(self):
         try: return self.delete("/v2/positions?cancel_orders=true")
         except Exception: return {}
-    def order(self, sym, qty, side, typ="market", stop=None, limit=None):
-        b = {"symbol": sym, "qty": str(qty), "side": side, "type": typ,
-             "time_in_force": "day" if typ == "market" else "gtc"}
-        if stop: b["stop_price"] = round(stop, 2)
-        if limit: b["limit_price"] = round(limit, 2)
-        return self.post("/v2/orders", b)
+    def order(self,sym,qty,side,typ="market",stop=None,limit=None):
+        b={"symbol":sym,"qty":str(qty),"side":side,"type":typ,"time_in_force":"day" if typ=="market" else "gtc"}
+        if stop: b["stop_price"]=round(stop,2)
+        if limit: b["limit_price"]=round(limit,2)
+        return self.post("/v2/orders",b)
 
 def bars(sym):
     try:
-        d = fetch(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range=1y&interval=1d")
-        q = d["chart"]["result"][0]["indicators"]["quote"][0]
-        c = [x for x in q["close"] if x]; v = [x or 0 for x in q["volume"]]
-        if len(c) < 60: return None
-        return {"c": c, "v": v, "p": c[-1]}
+        d=fetch(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range=1y&interval=1d")
+        q=d["chart"]["result"][0]["indicators"]["quote"][0]
+        c=[x for x in q["close"] if x]; v=[x or 0 for x in q["volume"]]
+        if len(c)<60: return None
+        return {"c":c,"v":v,"p":c[-1]}
     except Exception: return None
 
-def rsi(c, n=14):
-    if len(c) < n+1: return 50.0
-    g = [max(0, c[i]-c[i-1]) for i in range(1, len(c))]
-    l = [max(0, c[i-1]-c[i]) for i in range(1, len(c))]
-    ag = sum(g[-n:])/n or 1e-9; al = sum(l[-n:])/n or 1e-9
-    return 100 - 100/(1+ag/al)
+def rsi(c,n=14):
+    if len(c)<n+1: return 50.0
+    g=[max(0,c[i]-c[i-1]) for i in range(1,len(c))]; l=[max(0,c[i-1]-c[i]) for i in range(1,len(c))]
+    ag=sum(g[-n:])/n or 1e-9; al=sum(l[-n:])/n or 1e-9
+    return 100-100/(1+ag/al)
 
-def ema(c, n):
-    k = 2/(n+1); e = c[0]
-    for x in c[1:]: e = x*k + e*(1-k)
+def ema(c,n):
+    k=2/(n+1); e=c[0]
+    for x in c[1:]: e=x*k+e*(1-k)
     return e
 
-def atr(c, n=14):
-    tr = [abs(c[i]-c[i-1]) for i in range(1, len(c))]
+def atr(c,n=14):
+    tr=[abs(c[i]-c[i-1]) for i in range(1,len(c))]
     return sum(tr[-n:])/n if tr else c[-1]*0.02
 
 def scan(s):
-    out = []
+    out=[]
     for sym in EQUITIES:
-        d = bars(sym)
+        d=bars(sym)
         if not d: continue
-        c = d["c"]; p = d["p"]; a = atr(c)
-        if p <= 0 or a/p < 0.008: continue
-        r = rsi(c); m = (p/c[-10]-1)*100
-        up = p > ema(c[-150:], 50)
-        vm = sum(d["v"][-30:])/30 or 1
-        sc = 0.0
-        if up: sc += 0.30
-        if ema(c[-50:], 20) > ema(c[-150:], 50): sc += 0.15
-        if 45 < r < 72: sc += 0.15
-        if r > 78: sc -= 0.10
-        if m > 0: sc += min(0.20, m/40)
-        if d["v"][-1]/vm > 1.2: sc += 0.10
-        out.append({"symbol": sym, "price": p, "atr": a, "rsi": round(r,1),
-                    "mom": round(m,2), "conf": round(sc,2), "ok": sc >= 0.45})
-    out.sort(key=lambda x: x["conf"], reverse=True)
+        c=d["c"]; p=d["p"]; a=atr(c)
+        if p<=0 or a/p<0.008: continue
+        r=rsi(c); m=(p/c[-10]-1)*100; up=p>ema(c[-150:],50)
+        vm=sum(d["v"][-30:])/30 or 1; sc=0.0
+        if up: sc+=0.30
+        if ema(c[-50:],20)>ema(c[-150:],50): sc+=0.15
+        if 45<r<72: sc+=0.15
+        if r>78: sc-=0.10
+        if m>0: sc+=min(0.20,m/40)
+        if d["v"][-1]/vm>1.2: sc+=0.10
+        out.append({"symbol":sym,"price":p,"atr":a,"rsi":round(r,1),"mom":round(m,2),"conf":round(sc,2),"ok":sc>=0.45})
+    out.sort(key=lambda x:x["conf"],reverse=True)
     return out
 
 def desk(execute=True):
     if BUSY["on"]: return
-    BUSY["on"] = True
+    BUSY["on"]=True
     try:
         with LOCK:
-            s = load(); st = s["settings"]; a = Alpaca(s)
-            mark("vigia","work","peinando el mercado"); time.sleep(0.4)
-            sigs = scan(s)
-            valid = [x for x in sigs if x["ok"]]
-            logit(s, "vigia", f"revisadas {len(sigs)} acciones, {len(valid)} con fuerza")
-            mark("analista","work","midiendo"); time.sleep(0.3)
+            s=load(); st=s["settings"]; a=Alpaca(s)
+            mark("vigia","work","peinando el mercado"); time.sleep(0.3)
+            sigs=scan(s); valid=[x for x in sigs if x["ok"]]
+            logit(s,"vigia",f"revisadas {len(sigs)} acciones, {len(valid)} con fuerza")
+            mark("analista","work","midiendo"); time.sleep(0.2)
+            for x in valid[:6]: logit(s,"analista",f"{x['symbol']} impulso {x['mom']}% RSI {x['rsi']} confianza {int(x['conf']*100)}%")
+            mark("diablo","work","buscando el fallo"); time.sleep(0.2)
+            keep=[]
             for x in valid[:6]:
-                logit(s, "analista", f"{x['symbol']} impulso {x['mom']}% RSI {x['rsi']} confianza {int(x['conf']*100)}%")
-            mark("diablo","work","buscando el fallo"); time.sleep(0.3)
-            keep = []
-            for x in valid[:6]:
-                if x["rsi"] > 76:
-                    logit(s, "diablo", f"{x['symbol']} descartada, RSI {x['rsi']} ya agotado")
-                else:
-                    logit(s, "diablo", f"{x['symbol']} pasa, sin agotamiento claro"); keep.append(x)
-            acc = a.account() if a.ok else {}
-            try: eq = float(acc.get("equity", 0))
-            except Exception: eq = 0
-            pos = a.positions() if a.ok else []
-            mark("riesgo","work","calculando tamaño"); time.sleep(0.3)
-            clk = a.clock()
-            orders = []
-            if not a.ok:
-                logit(s, "riesgo", "sin llaves de Alpaca, solo análisis")
-            elif eq <= 0:
-                logit(s, "riesgo", "cuenta sin saldo legible")
-            elif not clk.get("is_open"):
-                logit(s, "riesgo", "mercado cerrado, las órdenes esperan")
-            elif st["paused"]:
-                logit(s, "riesgo", "bot detenido, no se envía nada")
-            elif len(pos) >= 6:
-                logit(s, "riesgo", f"ya hay {len(pos)} posiciones, tope alcanzado")
+                if x["rsi"]>76: logit(s,"diablo",f"{x['symbol']} descartada, RSI agotado")
+                else: logit(s,"diablo",f"{x['symbol']} pasa"); keep.append(x)
+            acc=a.account() if a.ok else {}
+            try: eq=float(acc.get("equity",0))
+            except Exception: eq=0
+            pos=a.positions() if a.ok else []; clk=a.clock() if a.ok else {"is_open":False}
+            mark("riesgo","work","calculando tamaño"); time.sleep(0.2)
+            orders=[]
+            if not a.ok: logit(s,"riesgo","sin llaves de Alpaca, solo análisis")
+            elif not clk.get("is_open"): logit(s,"riesgo","mercado cerrado, las órdenes esperan")
+            elif st["paused"]: logit(s,"riesgo","bot detenido")
+            elif len(pos)>=6: logit(s,"riesgo","tope de 6 posiciones")
             else:
-                have = {p["symbol"] for p in pos}
+                have={p["symbol"] for p in pos}
                 for x in keep:
-                    if len(pos) >= 6: break
+                    if len(pos)>=6: break
                     if x["symbol"] in have: continue
-                    dist = x["atr"]*1.6
-                    qty = round(min(eq*0.01*PROFILE.get(st["risk"],1)/dist, eq*0.22/x["price"]), 4)
-                    if qty*x["price"] < 2: continue
-                    stop = x["price"]-dist; tgt = x["price"]+dist*2
-                    mark("ejecutor","work","enviando orden"); time.sleep(0.3)
+                    dist=x["atr"]*1.6
+                    qty=round(min(eq*0.01*PROFILE.get(st["risk"],1)/dist, eq*0.22/x["price"]),4)
+                    if qty*x["price"]<2: continue
+                    mark("ejecutor","work","enviando orden"); time.sleep(0.2)
                     try:
-                        a.order(x["symbol"], qty, "buy")
-                        a.order(x["symbol"], qty, "sell", "stop", stop=stop)
-                        a.order(x["symbol"], qty, "sell", "limit", limit=tgt)
-                        logit(s, "ejecutor", f"compra {x['symbol']} {qty} uds, stop {stop:.2f}")
-                        orders.append(x["symbol"]); pos.append({"symbol": x["symbol"]})
-                    except Exception as e:
-                        logit(s, "ejecutor", f"{x['symbol']} rechazada: {str(e)[:60]}")
+                        a.order(x["symbol"],qty,"buy")
+                        a.order(x["symbol"],qty,"sell","stop",stop=x["price"]-dist)
+                        a.order(x["symbol"],qty,"sell","limit",limit=x["price"]+dist*2)
+                        logit(s,"ejecutor",f"compra {x['symbol']} {qty} uds stop {x['price']-dist:.2f}")
+                        orders.append(x["symbol"]); pos.append({"symbol":x["symbol"]})
+                    except Exception as e: logit(s,"ejecutor",f"{x['symbol']} rechazada: {str(e)[:50]}")
             mark("contable","work","cuadrando"); time.sleep(0.2)
-            logit(s, "contable", f"patrimonio {eq:.2f} USD, {len(pos)} posiciones abiertas")
-            s["report"] = {"at": datetime.now(timezone.utc).isoformat(), "sigs": sigs[:20],
-                           "valid": len(valid), "orders": orders, "equity": round(eq,2)}
+            logit(s,"contable",f"patrimonio {eq:.2f} USD, {len(pos)} posiciones")
+            s["report"]={"at":datetime.now(timezone.utc).isoformat(),"sigs":sigs[:20],"orders":orders,"equity":round(eq,2)}
             save(s)
-    finally:
-        BUSY["on"] = False
+    finally: BUSY["on"]=False
 
-def cycle_guard():
-    s = load()
-    if s["settings"]["paused"]: return
-    a = Alpaca(s)
-    if not a.ok: return
-    acc = a.account()
-    try: eq = float(acc.get("equity", 0))
-    except Exception: return
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    with LOCK:
-        s = load()
-        if s.get("day") != today:
-            s["day"] = today; s["day_start"] = eq; save(s)
-        if eq < s.get("day_start", eq)*(1-s["settings"]["max_daily_loss"]):
-            a.close_all(); s["settings"]["paused"] = True
-            logit(s, "riesgo", "corte por pérdida diaria, bot detenido"); save(s)
-
-def scheduler():
-    while True:
+def reddit_top():
+    out=[]
+    for sub in ["wallstreetbets","stocks","investing","CryptoCurrency","Bitcoin"]:
         try:
-            cycle_guard()
-            desk(True)
-            s = load()
-            if datetime.now(timezone.utc).hour == 21 and not s.get("vday") == datetime.now().strftime("%Y-%m-%d"):
-                s["vday"] = datetime.now().strftime("%Y-%m-%d"); save(s)
-                threading.Thread(target=video_job, daemon=True).start()
+            d=fetch(f"https://www.reddit.com/r/{sub}/top.json?limit=12&t=day",{"User-Agent":"kairos/1.0"})
+            for c in d["data"]["children"]:
+                x=c["data"]
+                if x.get("stickied"): continue
+                age=(time.time()-x["created_utc"])/3600
+                sc=x["ups"]/max(1,age+2)+x["num_comments"]/40
+                out.append({"title":x["title"][:150],"sub":sub,"ups":x["ups"],"com":x["num_comments"],"score":round(sc,1)})
         except Exception: pass
-        time.sleep(180)
+    out.sort(key=lambda x:x["score"],reverse=True)
+    return out[:12]
 
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-def wrap(t, n=24):
-    line, out = "", []
+def llm(sys_p,usr,s):
+    if not s["settings"].get("llm_key"): return None
+    try:
+        b=json.dumps({"model":s["settings"]["llm_model"],"temperature":0.6,
+            "messages":[{"role":"system","content":sys_p},{"role":"user","content":usr}]}).encode()
+        r=fetch("https://api.venice.ai/api/v1/chat/completions",
+            {"Content-Type":"application/json","Authorization":"Bearer "+s["settings"]["llm_key"]},b,"POST",90)
+        return r["choices"][0]["message"]["content"]
+    except Exception: return None
+
+FONT="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+def wrap(t,n=20):
+    line,out="",[]
     for w in t.split():
-        if len(line)+len(w)+1 <= n: line = (line+" "+w).strip()
-        else: out.append(line); line = w
+        if len(line)+len(w)+1<=n: line=(line+" "+w).strip()
+        else: out.append(line); line=w
     if line: out.append(line)
     return out
 
-def scene(i, title, body, d):
-    tf = os.path.join(d, f"t{i}.txt"); bf = os.path.join(d, f"b{i}.txt")
+def scene(i,title,body,d,dur):
+    tf=os.path.join(d,f"t{i}.txt"); bf=os.path.join(d,f"b{i}.txt")
     open(tf,"w").write(title); open(bf,"w").write("\n".join(wrap(body)))
-    out = os.path.join(d, f"s{i}.mp4")
-    vf = (f"drawtext=fontfile={FONT}:textfile={tf}:fontcolor=0x3ddc97:fontsize=62:x=(w-text_w)/2:y=420,"
-          f"drawtext=fontfile={FONT}:textfile={bf}:fontcolor=white:fontsize=50:line_spacing=22:x=(w-text_w)/2:y=620")
-    subprocess.run(["ffmpeg","-y","-f","lavfi","-i",f"color=c=0x07101a:s=1080x1920:d={d}","-vf",vf,
-                    "-c:v","libx264","-pix_fmt","yuv420p","-r","30",out], capture_output=True)
+    out=os.path.join(d,f"s{i}.mp4")
+    vf=(f"drawtext=fontfile={FONT}:textfile={tf}:fontcolor=0x3ddc97:fontsize=72:x=(w-text_w)/2:y=380,"
+        f"drawtext=fontfile={FONT}:textfile={bf}:fontcolor=white:fontsize=54:line_spacing=24:x=(w-text_w)/2:y=600,"
+        f"drawtext=fontfile={FONT}:text=KAIROS:fontcolor=0x2b4252:fontsize=40:x=(w-text_w)/2:y=1780")
+    subprocess.run(["ffmpeg","-y","-f","lavfi","-i",f"color=c=0x050d14:s=1080x1920:d={dur}","-vf",vf,
+        "-c:v","libx264","-pix_fmt","yuv420p","-r","30",out],capture_output=True)
     return out
 
-def video_job():
-    s = load(); r = s.get("report", {})
-    esc = [("EL DESK HABLA", f"Hoy el equipo revisó {len(EQUITIES)} acciones y abrió {len(r.get('orders',[]))} posiciones.")]
-    for x in (r.get("sigs") or [])[:3]:
-        esc.append((x["symbol"], f"{x['symbol']} con impulso {x['mom']}% y confianza {int(x['conf']*100)}%."))
-    esc.append(("CIERRE", "No es consejo financiero. Parte de mañana, igual."))
-    voz = os.path.join(VID, "v.mp3")
-    subprocess.run(["edge-tts","--voice","es-MX-JorgeNeural","--text"," ".join(t for _,t in esc),
-                    "--write-media",voz], capture_output=True)
-    dur = 6.0
+def studio():
+    if SBUSY["on"]: return
+    SBUSY["on"]=True
     try:
-        pr = subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",voz],
-                            capture_output=True, text=True)
-        dur = max(3.0, float(pr.stdout.strip())/len(esc))
-    except Exception: pass
-    d = tempfile.mkdtemp()
-    parts = [scene(i,t,b,d) for i,(t,b) in enumerate(esc)]
-    lst = os.path.join(d,"l.txt"); open(lst,"w").write("\n".join(f"file '{p}'" for p in parts))
-    sil = os.path.join(d,"s.mp4")
-    subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",lst,"-c","copy",sil], capture_output=True)
-    fin = os.path.join(VID, f"v_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}.mp4")
-    subprocess.run(["ffmpeg","-y","-i",sil,"-i",voz,"-c:v","copy","-c:a","aac","-shortest",fin], capture_output=True)
-    if os.path.exists(fin) and os.path.getsize(fin) > 20000:
-        s = load(); s["videos"].insert(0, {"file": os.path.basename(fin), "title": "Parte " + datetime.now().strftime("%d/%m")})
-        del s["videos"][15:]; save(s)
-        threading.Thread(target=yt_upload, args=(fin, "Parte " + datetime.now().strftime("%d/%m")), daemon=True).start()
+        with LOCK:
+            s=load()
+            mark("cazador","work","rastreando redes"); time.sleep(0.3)
+            tr=reddit_top()
+            if not tr:
+                logit(s,"cazador","sin datos de redes"); save(s); return
+            logit(s,"cazador",f"{len(tr)} temas calientes, el más fuerte: {tr[0]['title'][:60]}")
+            s["trends"]=tr; save(s)
+            top=tr[0]
+            mark("guionista","work","escribiendo gancho"); time.sleep(0.3)
+            g=llm("Guionista de Shorts virales de finanzas en español. Devuelve JSON {\"escenas\":[{\"t\":\"titulo corto\",\"b\":\"frase hablada\"}]} con 5 escenas: gancho brutal de 8 palabras, 3 datos, cierre con llamado a seguir. Sin jerga.",
+                  json.dumps({"tema":top["title"],"foro":top["sub"],"votos":top["ups"]}),s)
+            esc=None
+            if g:
+                try: esc=json.loads(g[g.find("{"):g.rfind("}")+1])["escenas"]
+                except Exception: esc=None
+            if not esc:
+                esc=[{"t":"ESTO ESTÁ PASANDO","b":top["title"]},
+                     {"t":"DÓNDE","b":f"Ardiendo en el foro {top['sub']} con {top['ups']} votos."},
+                     {"t":"QUÉ MIRAR","b":"Momentum, volumen y RSI. Sin volumen no hay nada."},
+                     {"t":"EL RIESGO","b":"Estas subidas se desinflan rápido. Stop siempre puesto."},
+                     {"t":"CIERRE","b":"Sígueme y mañana te doy el siguiente. No es consejo financiero."}]
+            logit(s,"guionista",f"guion de {len(esc)} escenas listo")
+            mark("editor","work","montando video"); time.sleep(0.3)
+            voz=os.path.join(VID,"v.mp3")
+            subprocess.run(["edge-tts","--voice","es-MX-JorgeNeural","--text"," ".join(e["b"] for e in esc),"--write-media",voz],capture_output=True)
+            dur=6.0
+            try:
+                pr=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",voz],capture_output=True,text=True)
+                dur=max(3.0,float(pr.stdout.strip())/len(esc))
+            except Exception: pass
+            d=tempfile.mkdtemp()
+            parts=[scene(i,e["t"],e["b"],d,dur) for i,e in enumerate(esc)]
+            lst=os.path.join(d,"l.txt"); open(lst,"w").write("\n".join(f"file '{p}'" for p in parts))
+            sil=os.path.join(d,"s.mp4")
+            subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",lst,"-c","copy",sil],capture_output=True)
+            fin=os.path.join(VID,f"v_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.mp4")
+            subprocess.run(["ffmpeg","-y","-i",sil,"-i",voz,"-c:v","copy","-c:a","aac","-shortest",fin],capture_output=True)
+            if not (os.path.exists(fin) and os.path.getsize(fin)>20000):
+                logit(s,"editor","fallo al montar"); save(s); return
+            item={"file":os.path.basename(fin),"title":esc[0]["b"][:90],"topic":top["title"],"id":"","views":0,"at":datetime.now(timezone.utc).isoformat()}
+            s["videos"].insert(0,item); del s["videos"][15:]; save(s)
+            logit(s,"editor","video montado")
+            if s["settings"].get("yt_refresh"):
+                mark("publicador","work","subiendo"); time.sleep(0.2)
+                vid=yt_upload(fin,item["title"],top["title"],s)
+                if vid:
+                    s=load(); s["videos"][0]["id"]=vid; save(s); logit(s,"publicador","publicado en YouTube")
+                else: logit(s,"publicador","no se pudo subir")
+    finally: SBUSY["on"]=False
 
-def yt_upload(path, title):
-    s = load(); st = s["settings"]
-    if not (st["yt_client_id"] and st["yt_refresh"]): return
+def yt_token(s):
+    st=s["settings"]
+    if not (st["yt_client_id"] and st["yt_client_secret"] and st["yt_refresh"]): return None
+    b=urllib.parse.urlencode({"client_id":st["yt_client_id"],"client_secret":st["yt_client_secret"],
+        "refresh_token":st["yt_refresh"],"grant_type":"refresh_token"}).encode()
+    try: return fetch("https://oauth2.googleapis.com/token",{"Content-Type":"application/x-www-form-urlencoded"},b,"POST")["access_token"]
+    except Exception: return None
+
+def yt_upload(path,title,desc,s):
+    tok=yt_token(s)
+    if not tok: return None
+    data=open(path,"rb").read()
+    meta=json.dumps({"snippet":{"title":title[:95],"description":desc+"\n\nNo es consejo financiero. #shorts","categoryId":"25"},
+        "status":{"privacyStatus":s["settings"]["yt_privacy"],"selfDeclaredMadeForKids":False}}).encode()
     try:
-        b = urllib.parse.urlencode({"client_id": st["yt_client_id"], "client_secret": st["yt_client_secret"],
-                                    "refresh_token": st["yt_refresh"], "grant_type": "refresh_token"}).encode()
-        tok = fetch("https://oauth2.googleapis.com/token", {"Content-Type":"application/x-www-form-urlencoded"}, b, "POST")["access_token"]
-        data = open(path,"rb").read()
-        meta = json.dumps({"snippet":{"title":title[:95],"description":"No es consejo financiero. #shorts #bolsa","categoryId":"25"},
-                           "status":{"privacyStatus":st["yt_privacy"],"selfDeclaredMadeForKids":False}}).encode()
-        rq = urllib.request.Request("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
-             data=meta, method="POST", headers={"Authorization":"Bearer "+tok,"Content-Type":"application/json",
-             "X-Upload-Content-Type":"video/mp4","X-Upload-Content-Length":str(len(data))})
-        with urllib.request.urlopen(rq, timeout=60) as x: loc = x.headers["Location"]
-        rq2 = urllib.request.Request(loc, data=data, method="PUT", headers={"Content-Type":"video/mp4"})
-        urllib.request.urlopen(rq2, timeout=300)
+        rq=urllib.request.Request("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+            data=meta,method="POST",headers={"Authorization":"Bearer "+tok,"Content-Type":"application/json",
+            "X-Upload-Content-Type":"video/mp4","X-Upload-Content-Length":str(len(data))})
+        with urllib.request.urlopen(rq,timeout=60) as x: loc=x.headers["Location"]
+        rq2=urllib.request.Request(loc,data=data,method="PUT",headers={"Content-Type":"video/mp4"})
+        with urllib.request.urlopen(rq2,timeout=300) as x2: return json.loads(x2.read().decode()).get("id")
+    except Exception: return None
+
+def metrics():
+    s=load(); ids=[v["id"] for v in s["videos"] if v.get("id")]
+    if not ids: return
+    tok=yt_token(s)
+    if not tok: return
+    mark("metricas","work","leyendo visitas")
+    try:
+        d=fetch("https://www.googleapis.com/youtube/v3/videos?part=statistics&id="+",".join(ids[:10]),
+                {"Authorization":"Bearer "+tok})
+        for it in d.get("items",[]):
+            for v in s["videos"]:
+                if v.get("id")==it["id"]: v["views"]=int(it["statistics"].get("viewCount",0))
+        s=load()
+        best=max((v.get("views",0) for v in s["videos"]),default=0)
+        mark("metricas","done",f"mejor video con {best} visitas")
+        save(s)
     except Exception: pass
+
+def cycle_guard():
+    s=load()
+    if s["settings"]["paused"]: return
+    a=Alpaca(s)
+    if not a.ok: return
+    acc=a.account()
+    try: eq=float(acc.get("equity",0))
+    except Exception: return
+    today=datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with LOCK:
+        s=load()
+        if s.get("day")!=today: s["day"]=today; s["day_start"]=eq; save(s)
+        if eq<s.get("day_start",eq)*(1-s["settings"]["max_daily_loss"]):
+            a.close_all(); s["settings"]["paused"]=True
+            logit(s,"riesgo","corte por pérdida diaria, bot detenido"); save(s)
+
+def scheduler():
+    last_s=""; last_m=""
+    while True:
+        try:
+            cycle_guard(); desk(True)
+            now=datetime.now(timezone.utc); hoy=now.strftime("%Y-%m-%d")
+            s=load()
+            if s["settings"].get("auto_video") and (now.hour%4==0) and last_s!=hoy+str(now.hour):
+                last_s=hoy+str(now.hour)
+                threading.Thread(target=studio,daemon=True).start()
+            if now.hour%6==0 and last_m!=hoy+str(now.hour):
+                last_m=hoy+str(now.hour); threading.Thread(target=metrics,daemon=True).start()
+        except Exception: pass
+        time.sleep(180)
 
 HTML = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="/manifest.json"><title>KAIROS DESK</title><style>
+<meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="/manifest.json"><title>KAIROS</title><style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 body{background:#050d14;color:#dfeaf4;font:15px/1.45 -apple-system,system-ui,sans-serif;padding-bottom:96px}
 header{padding:14px 14px 10px;border-bottom:1px solid #12232f;position:sticky;top:0;background:#050d14;z-index:9}
-h1{font-size:17px;letter-spacing:3px}h1 b{color:#3ddc97;font-weight:800}
+h1{font-size:17px;letter-spacing:3px}h1 b{color:#3ddc97}
 .hrow{display:flex;justify-content:space-between;align-items:center;margin-top:6px}
 .state{font-size:11px;padding:4px 10px;border-radius:99px;font-weight:800}
 .on{background:#0d3b28;color:#3ddc97}.off{background:#3b1414;color:#ff7b72}
@@ -313,7 +371,7 @@ main{padding:12px}
 .ag span{color:#5f7b8e;font-size:10px;line-height:1.3;display:block}
 .dot{display:inline-block;width:6px;height:6px;border-radius:99px;margin-right:4px;background:#2b4252}
 .d-work{background:#3ddc97;box-shadow:0 0 6px #3ddc97}.d-done{background:#2f6f52}
-.log{font:11px/1.6 ui-monospace,Menlo,monospace;background:#04101a;border:1px solid #12232f;border-radius:10px;padding:10px;height:190px;overflow:auto;color:#7fb79a}
+.log{font:11px/1.6 ui-monospace,Menlo,monospace;background:#04101a;border:1px solid #12232f;border-radius:10px;padding:10px;height:170px;overflow:auto;color:#7fb79a}
 .log i{color:#3ddc97;font-style:normal}
 .big{font-size:26px;font-weight:800}
 .row{display:flex;justify-content:space-between;gap:8px;align-items:center}
@@ -324,27 +382,32 @@ main{padding:12px}
 .btn{background:#12232f;border:none;color:#cfe2f2;padding:11px;border-radius:10px;font-size:13px;font-weight:700;width:100%;margin-top:7px}
 .btn.pri{background:#3ddc97;color:#04120c}.btn.red{background:#3b1414;color:#ff7b72}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#071320;border-top:1px solid #12232f;padding-bottom:env(safe-area-inset-bottom)}
-nav button{flex:1;background:none;border:none;padding:9px 2px 11px;font-size:9px;color:#4e6b7e;letter-spacing:.5px}
-nav button.on{color:#3ddc97}nav b{display:block;font-size:17px;font-weight:400}
+nav button{flex:1;background:none;border:none;padding:9px 2px 11px;font-size:9px;color:#4e6b7e}
+nav button.on{color:#3ddc97}nav b{display:block;font-size:16px;font-weight:400}
 h2{font-size:11px;margin:12px 0 7px;color:#6d8ba0;letter-spacing:2px}
 input,select{width:100%;background:#0a1620;border:1px solid #12232f;color:#dfeaf4;padding:11px;border-radius:9px;font-size:14px;margin-top:5px}
 label{font-size:11px;color:#6d8ba0;display:block;margin-top:11px}
+.sw{display:flex;justify-content:space-between;align-items:center;background:#0a1620;border:1px solid #12232f;border-radius:10px;padding:12px;margin-bottom:9px}
+.sw span{font-size:13px}
 .hide{display:none}.note{font-size:11px;color:#5f7b8e;margin-top:6px}
 video{width:100%;border-radius:11px;background:#000}
 </style></head><body>
-<header><h1>KAI<b>ROS</b> DESK</h1>
+<header><h1>KAI<b>ROS</b></h1>
 <div class="hrow"><span class="state off" id="mode">—</span><span class="note" id="sub">cargando</span></div></header>
 <main>
 <section id="p-desk"><h2>EQUIPO</h2><div class="grid" id="team"></div>
-<h2>REGISTRO EN VIVO</h2><div class="log" id="log"></div>
-<button class="btn pri" onclick="act('run')">Forzar análisis ahora</button>
+<h2>REGISTRO</h2><div class="log" id="log"></div>
+<button class="btn pri" onclick="act('run')">Forzar análisis</button>
 <button class="btn" onclick="act('pause')" id="pb">Reanudar</button>
 <button class="btn red" onclick="act('closeall')">Cerrar todo</button></section>
+<section id="p-est" class="hide"><h2>ESTUDIO DE CONTENIDO</h2>
+<div class="sw"><span>Publicación automática cada 4 h</span>
+<input type="checkbox" id="auto" style="width:44px" onchange="toggleAuto()"></div>
+<button class="btn pri" onclick="act('studio')">Generar video ahora</button>
+<h2>LO QUE ESTÁ ARDIENDO</h2><div id="trends"></div>
+<h2>ÚLTIMO VIDEO</h2><div id="vid"></div></section>
 <section id="p-cuenta" class="hide"><h2>CUENTA</h2><div id="cuenta"></div></section>
 <section id="p-radar" class="hide"><h2>SEÑALES</h2><div id="radar"></div></section>
-<section id="p-video" class="hide"><h2>VIDEO</h2><div id="vid"></div>
-<button class="btn pri" onclick="act('video')">Generar video</button>
-<p class="note">Se sube solo a YouTube a las 21:00 UTC si está conectado.</p></section>
 <section id="p-set" class="hide"><h2>AJUSTES</h2>
 <label>Modo</label><select id="mode_s"><option value="paper">Simulación</option><option value="live">Dinero real</option></select>
 <label>Riesgo</label><select id="risk"><option value="conservador">Conservador</option><option value="equilibrado">Equilibrado</option><option value="agresivo">Agresivo</option></select>
@@ -356,14 +419,13 @@ video{width:100%;border-radius:11px;background:#000}
 <label>YouTube Client Secret</label><input id="ys" type="password">
 <label>Privacidad</label><select id="yp"><option value="public">Público</option><option value="unlisted">Oculto</option><option value="private">Privado</option></select>
 <button class="btn pri" onclick="saveS()">Guardar</button>
-<button class="btn" onclick="location.href='/oauth/start'">Conectar YouTube</button>
-<p class="note">Corte automático al 3% de pérdida diaria.</p></section>
+<button class="btn" onclick="location.href='/oauth/start'">Conectar YouTube</button></section>
 </main>
 <nav>
 <button class="on" onclick="go('desk',this)"><b>◈</b>DESK</button>
+<button onclick="go('est',this)"><b>✦</b>ESTUDIO</button>
 <button onclick="go('cuenta',this)"><b>▤</b>CUENTA</button>
 <button onclick="go('radar',this)"><b>◎</b>SEÑALES</button>
-<button onclick="go('video',this)"><b>▶</b>VIDEO</button>
 <button onclick="go('set',this)"><b>⚙</b>AJUSTES</button>
 </nav>
 <script>
@@ -371,13 +433,14 @@ function go(i,e){document.querySelectorAll('main section').forEach(s=>s.classLis
 document.getElementById('p-'+i).classList.remove('hide');
 document.querySelectorAll('nav button').forEach(b=>b.classList.remove('on'));e.classList.add('on');load()}
 function esc(t){return (t||'').replace(/</g,'&lt;')}
-let TEAM=[["vigia","Vigía","peina el mercado"],["analista","Analista","mide fuerza"],["diablo","Abogado del diablo","busca el fallo"],["riesgo","Gestor de riesgo","calcula tamaño"],["ejecutor","Ejecutor","manda órdenes"],["contable","Contable","cuadra la cuenta"],["guionista","Guionista","arma el video"],["coach","Coach","lo explica llano"]];
+let TEAM=[["vigia","Vigía","peina el mercado"],["analista","Analista","mide fuerza"],["diablo","Abogado del diablo","busca el fallo"],["riesgo","Gestor de riesgo","calcula tamaño"],["ejecutor","Ejecutor","manda órdenes"],["contable","Contable","cuadra la cuenta"],["cazador","Cazador","rastrea lo viral"],["guionista","Guionista","arma el guion"],["editor","Editor","monta el video"],["publicador","Publicador","sube a YouTube"],["metricas","Métricas","lee visitas"],["coach","Coach","lo explica llano"]];
 async function load(){
  const d=await (await fetch('/api/desk')).json();
  document.getElementById('mode').textContent=d.mode==='live'?'DINERO REAL':'SIMULACIÓN';
  document.getElementById('mode').className='state '+(d.mode==='live'?'on':'off');
  document.getElementById('sub').textContent=d.msg;
  document.getElementById('pb').textContent=d.paused?'Reanudar':'Detener';
+ document.getElementById('auto').checked=d.auto;
  document.getElementById('team').innerHTML=TEAM.map(([k,n,r])=>{const x=d.agents[k]||{s:'idle',m:r};
   return `<div class="ag"><b><span class="dot d-${x.s}"></span>${n}</b><span>${esc(x.m)}</span></div>`}).join('');
  document.getElementById('log').innerHTML=d.log.map(l=>`<div><i>${l.t}</i> ${esc(l.m)}</div>`).join('')||'<div>sin actividad</div>';
@@ -387,12 +450,17 @@ async function load(){
  <span class="pill ${p.pl<0?'n':''}">${p.pl>=0?'+':''}${p.pl}</span></div>
  <div class="note">${p.qty} uds · entrada ${p.entry} · ahora ${p.cur}</div></div>`).join(''):'<div class="card">Sin posiciones.</div>');
  document.getElementById('radar').innerHTML=d.sig.map(x=>`<div class="card"><div class="row"><b>${esc(x.symbol)}</b>
- <span class="pill">${int(x.conf*100)}%</span></div><div class="bar"><i style="width:${int(x.conf*100)}%"></i></div>
+ <span class="pill">${Math.round(x.conf*100)}%</span></div><div class="bar"><i style="width:${Math.round(x.conf*100)}%"></i></div>
  <div class="note">impulso ${x.mom}% · RSI ${x.rsi} · entrada ${x.price}</div></div>`).join('')||'<div class="card">Sin señales.</div>';
- document.getElementById('vid').innerHTML=d.videos.length?`<video controls src="/video/${d.videos[0].file}"></video>`:'<div class="card">Aún sin video.</div>';
+ document.getElementById('trends').innerHTML=d.trends.map(t=>`<div class="card"><div class="row"><b>${esc(t.title)}</b></div>
+ <div class="note">r/${t.sub} · ${t.ups} votos · ${t.com} comentarios</div></div>`).join('')||'<div class="card">Pulsa generar para rastrear.</div>';
+ const v=d.videos[0];
+ document.getElementById('vid').innerHTML=v?`<video controls src="/video/${v.file}"></video>
+ <div class="note">${esc(v.title)} · ${v.views||0} visitas</div>`:'<div class="card">Aún sin video.</div>';
 }
-function int(v){return Math.round(v)}
-async function act(a){await fetch('/api/'+a,{method:'POST'});setTimeout(load,600)}
+async function act(a){await fetch('/api/'+a,{method:'POST'});setTimeout(load,800)}
+async function toggleAuto(){await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({auto_video:document.getElementById('auto').checked})})}
 async function saveS(){await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
  body:JSON.stringify({mode:mode_s.value,risk:risk.value,ap_paper_key:pk.value,ap_paper_secret:ps.value,
  ap_live_key:lk.value,ap_live_secret:ls.value,yt_client_id:yc.value,yt_client_secret:ys.value,yt_privacy:yp.value})});
@@ -413,13 +481,13 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         p=self.path.split("?")[0]
         if p in ("/","/index.html"): return self.raw(HTML.encode(),"text/html; charset=utf-8")
-        if p=="/manifest.json": return self.js({"name":"KAIROS DESK","short_name":"KAIROS","start_url":"/","display":"standalone","background_color":"#050d14","theme_color":"#050d14","icons":[]})
+        if p=="/manifest.json": return self.js({"name":"KAIROS","short_name":"KAIROS","start_url":"/","display":"standalone","background_color":"#050d14","theme_color":"#050d14","icons":[]})
         if p.startswith("/video/"):
             f=os.path.join(VID,os.path.basename(p))
             return self.raw(open(f,"rb").read(),"video/mp4") if os.path.exists(f) else self.js({"e":1},404)
         if p=="/api/settings":
             st=load()["settings"]
-            return self.js({"mode":st["mode"],"risk":st["risk"],"yt_privacy":st["yt_privacy"]})
+            return self.js({"mode":st["mode"],"risk":st["risk"],"yt_privacy":st["yt_privacy"],"auto":st.get("auto_video",False)})
         if p=="/api/desk":
             s=load(); a=Alpaca(s); acc=a.account() if a.ok else {}
             pos=a.positions() if a.ok else []
@@ -431,16 +499,17 @@ class H(BaseHTTPRequestHandler):
             elif s["settings"]["paused"]: msg="detenido por ti"
             elif not clk.get("is_open"): msg="mercado cerrado · el equipo analiza igual"
             else: msg="operando en vivo"
-            return self.js({"mode":s["settings"]["mode"],"paused":s["settings"]["paused"],"msg":msg,
+            return self.js({"mode":s["settings"]["mode"],"paused":s["settings"]["paused"],"msg":msg,"auto":s["settings"].get("auto_video",False),
                 "equity":round(eq,2),"cash":round(cash,2),"pnl":round(pl,2),"agents":ST,"log":s["log"][:40],
                 "pos":[{"symbol":x["symbol"],"qty":x["qty"],"entry":x["avg_entry_price"],"cur":x["current_price"],
                         "pl":round(float(x["unrealized_pl"]),2)} for x in pos],
-                "sig":(s.get("report") or {}).get("sigs",[])[:12],"videos":s.get("videos",[])})
+                "sig":(s.get("report") or {}).get("sigs",[])[:12],"trends":s.get("trends",[])[:8],"videos":s.get("videos",[])})
         if p=="/oauth/start":
             s=load(); st=s["settings"]
             if not st["yt_client_id"]: return self.raw(b"falta client id","text/plain")
             q=urllib.parse.urlencode({"client_id":st["yt_client_id"],"redirect_uri":f"https://{self.headers['Host']}/oauth/cb",
-               "response_type":"code","scope":"https://www.googleapis.com/auth/youtube.upload","access_type":"offline","prompt":"consent","state":"k"})
+               "response_type":"code","scope":"https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
+               "access_type":"offline","prompt":"consent","state":"k"})
             self.send_response(302); self.send_header("Location","https://accounts.google.com/o/oauth2/v2/auth?"+q); self.end_headers(); return
         if p.startswith("/oauth/cb"):
             code=urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("code",[""])[0]
@@ -459,21 +528,22 @@ class H(BaseHTTPRequestHandler):
         s=load()
         if self.path=="/api/settings":
             for k,v in body.items():
-                if k in s["settings"] and v: s["settings"][k]=v
+                if k in s["settings"]:
+                    if isinstance(v,bool) or v: s["settings"][k]=v
             save(s); return self.js({"ok":1})
         if self.path=="/api/pause":
-            s["settings"]["paused"]=not s["settings"]["paused"]; save(s); return self.js({"paused":s["settings"]["paused"]})
+            s["settings"]["paused"]=not s["settings"]["paused"]; save(s); return self.js({"ok":1})
         if self.path=="/api/closeall":
             Alpaca(s).close_all(); return self.js({"ok":1})
         if self.path=="/api/run":
-            threading.Thread(target=desk, args=(True,), daemon=True).start(); return self.js({"ok":1})
-        if self.path=="/api/video":
-            threading.Thread(target=video_job, daemon=True).start(); return self.js({"ok":1})
+            threading.Thread(target=desk,args=(True,),daemon=True).start(); return self.js({"ok":1})
+        if self.path=="/api/studio":
+            threading.Thread(target=studio,daemon=True).start(); return self.js({"ok":1})
         self.js({"e":1},404)
 
-threading.Thread(target=scheduler, daemon=True).start()
-print("KAIROS", PORT)
-ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+threading.Thread(target=scheduler,daemon=True).start()
+print("KAIROS",PORT)
+ThreadingHTTPServer(("0.0.0.0",PORT),H).serve_forever()
 PYEOF
 EXPOSE 10000
 CMD ["python", "app.py"]
